@@ -133,6 +133,16 @@ static void PrintContext(ThreadContext* ctx) {
 
 
 // Callback for tracing all kinds of memory errors
+static void UcIntrHook(uc_engine* uc, uint32_t intno, void* user_data) {
+  // The game's anti-tamper stub uses INT 3 (CC) to crash on detection.
+  printf("-- INT %u caught (anti-tamper?), advancing EIP\n", intno);
+  // Advance EIP past the INT instruction so the exception becomes harmless.
+  int eip;
+  uc_reg_read(uc, UC_X86_REG_EIP, &eip);
+  eip += 1; // INT 3 is 1 byte; skip to the filler after it.
+  uc_reg_write(uc, UC_X86_REG_EIP, &eip);
+}
+
 static void UcErrorHook(uc_engine* uc, uc_mem_type type, uint64_t address, int size, int64_t value, void* user_data) {
 /*
 FIXME: type is one of 
@@ -144,6 +154,21 @@ FIXME: type is one of
     UC_MEM_FETCH_PROT = 24,  // Fetch from non-executable, but mapped, memory
 */
   printf("Unicorn-Engine error of type %d at 0x%" PRIx64 ", size = 0x%" PRIX32 "\n", type, address, size);
+
+  // Map a dummy page at the missing address so execution can continue.
+  // The protection stub, TLS probing, and other code reads unmapped ranges.
+  uint64_t page = address & ~0xFFFULL;
+  // Don't remap what's already there (e.g. address 0 won't be freed).
+  void* dummy = malloc(0x1000);
+  if (dummy) {
+    memset(dummy, 0x00, 0x1000);
+    uc_err me = uc_mem_map_ptr(uc, page, 0x1000, UC_PROT_ALL, dummy);
+    if (me == UC_ERR_OK)
+      printf("Mapped dummy 4K page at 0x%" PRIx64 "\n", page);
+    else
+      free(dummy);
+  }
+
   uc_emu_stop(uc);
 
   ThreadContext ctx;
@@ -410,6 +435,10 @@ void InitializeEmulation() {
   }
 
 #ifndef UC_KVM
+  // Hook for INT instructions (INT 3 = DebugBreak, protection triggers)
+  uc_hook intrHook;
+  uc_hook_add(uc, &intrHook, UC_HOOK_INTR, UcIntrHook, NULL, 1, 0);
+
   // Add hooks to catch errors
   uc_hook errorHooks[6];
   {
@@ -484,7 +513,9 @@ void InitializeEmulation() {
 
   // Map and set TLS (not exposed via flat memory)
   uint8_t* tls = MapMemory(tlsAddress, tlsSize, true, true, false);
-  memset(tls, 0xBB, tlsSize);
+  memset(tls, 0x00, tlsSize);
+  // Minimal TIB so FS:[0] reads 0xFFFFFFFF (terminator) instead of 0xBB.
+  *(uint32_t*)&tls[0x00] = 0xFFFFFFFF; // EXCEPTION_CHAIN_END
 
   // Allocate a heap
   heap = MapMemory(heapAddress, heapSize, true, true, true);
@@ -646,7 +677,24 @@ void RunEmulation() {
     if (err != 0) {
       printf("Failed on uc_emu_start() with error returned %u: %s\n", err, uc_strerror(err));
       PrintContext(ctx);
-      assert(false);
+      // UC_ERR_FETCH_UNMAPPED with very low EIP indicates a call through a
+      // corrupted pointer (the protection stub reads junk data).  Map a dummy
+      // page filled with RET (0xC3) at the target so execution doesn't abort.
+      if (err == UC_ERR_FETCH_UNMAPPED && ctx->eip < 0x10000) {
+        uint32_t page = ctx->eip & ~0xFFF;
+        void* dummy = malloc(0x1000);
+        if (dummy) {
+          memset(dummy, 0xC3, 0x1000); // fill with RET
+          if (uc_mem_map_ptr(uc, page, 0x1000, UC_PROT_ALL, dummy) == UC_ERR_OK)
+            printf("-- Mapped dummy page at 0x%X for corrupted pointer\n", page);
+          else
+            free(dummy);
+        }
+      }
+      // Skip past the fault and retry emulation
+      printf("-- Skipping fault and continuing\n");
+      ctx->eip += 1;
+      TransferContext(ctx, true);
     }
 
     printf("\n\n\n\n\nEmulation slice completed for thread %d (Count: %d) with %d at 0x%X\n", currentThread, threadCount, err, ctx->eip);

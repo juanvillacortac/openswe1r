@@ -694,11 +694,12 @@ HACKY_IMPORT_BEGIN(GetProcAddress)
 
   Export* export = LookupExportByName(procName);
   if (export == NULL) {
-    printf("Export for '%s' could not be found\n", procName);
-    eax = 0;
-    assert(false);
+    // Return a harmless RET stub so the game doesn't crash through NULL.
+    Address retAddress = Allocate(1);
+    *(uint8_t*)Memory(retAddress) = 0xC3; // RET
+    printf("Export for '%s' not found, returning RET stub at 0x%08X\n", procName, retAddress);
+    eax = retAddress;
   } else {
-    //FIXME: Use existing address for export
     Address hltAddress = CreateHlt();
     AddHltHandler(hltAddress, export->callback, (void*)procName);
     eax = hltAddress;
@@ -709,6 +710,48 @@ HACKY_IMPORT_BEGIN(GetProcAddress)
 HACKY_IMPORT_END()
 
 // This one is retrieved using GetProcAddress!
+// Minimal C runtime stubs for the protection stub (msvcrt.dll).
+// The game proper uses Windows heap APIs (HeapAlloc etc.); these are only
+// needed because the packed executable's unpacker calls msvcrt via
+// LoadLibraryA/GetProcAddress before the game code runs.
+HACKY_IMPORT_BEGIN(calloc)
+  // calloc(nmemb, size) → returns pointer to zeroed memory.
+  uint32_t nmemb = stack[1];
+  uint32_t size = stack[2];
+  uint32_t total = nmemb * size;
+  Address ptr = Allocate(total);
+  if (ptr) memset(Memory(ptr), 0, total);
+  hacky_printf("nmemb 0x%" PRIX32 " size 0x%" PRIX32 " => 0x%08X\n", nmemb, size, ptr);
+  eax = (int)ptr;
+  esp += 2 * 4;
+HACKY_IMPORT_END()
+
+HACKY_IMPORT_BEGIN(free)
+  hacky_printf("ptr 0x%" PRIX32 "\n", stack[1]);
+  Free(stack[1]);
+  eax = 0;
+  esp += 1 * 4;
+HACKY_IMPORT_END()
+
+HACKY_IMPORT_BEGIN(vsprintf)
+  // vsprintf(buf, fmt, va) → forward to simple buffer write.
+  // For the protection stub this only needs to succeed, not format correctly.
+  hacky_printf("buf 0x%" PRIX32 " fmt 0x%" PRIX32 " ('%s')\n", stack[1], stack[2], Memory(stack[2]));
+  // Write a minimal result so the caller doesn't crash.
+  char* buf = (char*)Memory(stack[1]);
+  buf[0] = '\0';
+  eax = 0; // number of chars written
+  esp += 3 * 4;
+HACKY_IMPORT_END()
+
+HACKY_IMPORT_BEGIN(LoadLibraryA)
+  const char* dllName = (const char*)Memory(stack[1]);
+  hacky_printf("lpLibFileName 0x%" PRIX32 " ('%s')\n", stack[1], dllName);
+  // Return a fake handle (nonzero). Real resolution happens via GetProcAddress.
+  eax = 0x3E8;
+  esp += 1 * 4;
+HACKY_IMPORT_END()
+
 HACKY_IMPORT_BEGIN(IsProcessorFeaturePresent)
   hacky_printf("ProcessorFeature 0x%" PRIX32 "\n", stack[1]);
   eax = 0; // Feature not supported = zero; else nonzero
@@ -1365,7 +1408,10 @@ HACKY_IMPORT_BEGIN(WaitForSingleObject)
   hacky_printf("hHandle 0x%" PRIX32 "\n", stack[1]);
   hacky_printf("dwMilliseconds %" PRId32 "\n", stack[2]);
 
-  eax = 0; // DWORD (0 = "The state of the specified object is signaled.")
+  // Return WAIT_TIMEOUT instead of immediate "signaled". The protection stub
+  // creates events and waits; signaling them before they're set breaks the
+  // synchronization. WAIT_TIMEOUT lets the stub retry or time out gracefully.
+  eax = stack[2] == 0 ? 0 : 0x00000102L; // 0 if no wait, WAIT_TIMEOUT otherwise
   esp += 2 * 4;
 HACKY_IMPORT_END()
 
