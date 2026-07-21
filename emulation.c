@@ -373,6 +373,27 @@ Address CreateHlt() {
   return code_address;
 }
 
+// Create an inline stub that returns a constant value without any HLT stop.
+// The stub code is plain x86 (e.g. "xor eax, eax; ret 4") and runs at full
+// emulation speed.  Only useable for trivial leaf functions.
+Address CreateRetStub(uint32_t return_value, unsigned arg_bytes) {
+  Address addr = Allocate(4);
+  uint8_t* code = Memory(addr);
+  if (return_value == 0) {
+    *code++ = 0x31; *code++ = 0xC0; // xor eax, eax
+  } else {
+    *code++ = 0xB8;                  // mov eax, imm32
+    *(uint32_t*)code = return_value; code += 4;
+  }
+  if (arg_bytes) {
+    *code++ = 0xC2;                  // ret arg_bytes
+    *(uint16_t*)code = arg_bytes; code += 2;
+  } else {
+    *code++ = 0xC3;                  // ret
+  }
+  return addr;
+}
+
 typedef struct {
   Address address;
   void(*callback)(void* uc, Address address, void* user_data);
@@ -394,12 +415,9 @@ void AddHltHandler(Address address, void(*callback)(void* uc, Address address, v
   assert(handler == NULL); // Currently only supporting one handler
 
   hltHandlers = realloc(hltHandlers, ++hltHandlerCount * sizeof(HltHandler));
-  handler = &hltHandlers[hltHandlerCount - 1];
-  handler->address = address;
-  handler->callback = callback;
-  handler->user_data = user_data;
-
-  // Resort the array, it will be binary-searched later
+  hltHandlers[hltHandlerCount - 1].address = address;
+  hltHandlers[hltHandlerCount - 1].callback = callback;
+  hltHandlers[hltHandlerCount - 1].user_data = user_data;
   qsort(hltHandlers, hltHandlerCount, sizeof(HltHandler), compareHltHandlers);
 }
 

@@ -988,14 +988,18 @@ HACKY_IMPORT_BEGIN(CreateFileA)
     eax = 0xFFFFFFFF;
   } else {
 
-    FILE* f = openswe1r_fopen_ci(path, is_write ? (stack[5] == 4 ? "ab" : "wb") : "rb");
+      FILE* f = openswe1r_fopen_ci(path, is_write ? (stack[5] == 4 ? "ab" : "wb") : "rb");
     if (f != NULL) {
       unsigned int handle_index = find_free_file_handle();
+#if !defined(NDEBUG)
       printf("File handle is 0x%" PRIX32 "\n", handle_index);
+#endif
       file_handles[handle_index] = f;
       eax = handle_index;
     } else {
+#if !defined(NDEBUG)
       printf("Failed to open file ('%s' as '%s')\n", lpFileName, path);
+#endif
       eax = 0xFFFFFFFF;
     }
 
