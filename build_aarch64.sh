@@ -12,6 +12,7 @@ mkdir -p build_aarch64 && pushd build_aarch64
 cmake .. \
     -DCMAKE_TOOLCHAIN_FILE=../cmake/toolchain_linux_aarch64.cmake \
     -DOPENSWE1R_GLES=ON \
+    -DOPENSWE1R_BUILD_UNICORN=ON \
     -DCMAKE_BUILD_TYPE=Release
 
 make -j "$(nproc)" openswe1r

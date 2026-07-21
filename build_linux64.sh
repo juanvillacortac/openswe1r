@@ -8,7 +8,7 @@ BUILD_DIR="build_linux64"
 rm -rf "$BUILD_DIR"
 mkdir -p "$BUILD_DIR" && cd "$BUILD_DIR"
 
-UNICORNDIR="${UNICORNDIR:-/tmp/unicorn}" cmake .. -DCMAKE_BUILD_TYPE=Release
+cmake .. -DOPENSWE1R_BUILD_UNICORN=ON -DCMAKE_BUILD_TYPE=Release
 make -j "$(nproc)" openswe1r
 
 echo ""
