@@ -25,7 +25,8 @@
 #include "SDL.h"
 static SDL_Window* sdlWindow;
 
-#include <GL/glew.h>
+#include "gl_renderer.h"
+#include "linux_display.h"
 
 #include "com/d3d.h"
 #include "com/ddraw.h"
@@ -1258,7 +1259,27 @@ HACKY_IMPORT_BEGIN(StretchBlt)
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
+#if defined(OPENSWE1R_GLES)
+    // GLES has no GL_BGR; flip R/B in a scratch buffer and upload as GL_RGB.
+    {
+      GLsizei w = (GLsizei)stack[4];
+      GLsizei h = (GLsizei)stack[5];
+      size_t bytes = (size_t)w * (size_t)h * 3u;
+      uint8_t* scratch = (uint8_t*)malloc(bytes);
+      if (scratch) {
+        const uint8_t* src = (const uint8_t*)data;
+        for (size_t i = 0; i < (size_t)w * (size_t)h; i++) {
+          scratch[i*3 + 0] = src[i*3 + 2];
+          scratch[i*3 + 1] = src[i*3 + 1];
+          scratch[i*3 + 2] = src[i*3 + 0];
+        }
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB, w, h, 0, GL_RGB, GL_UNSIGNED_BYTE, scratch);
+        free(scratch);
+      }
+    }
+#else
     glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB8, stack[4], stack[5], 0, GL_BGR, GL_UNSIGNED_BYTE, data);
+#endif
     glBindTexture(GL_TEXTURE_2D, previousTexture);
   } else {
 
@@ -2456,13 +2477,46 @@ HACKY_COM_BEGIN(IDirectDrawSurface4, 32)
   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
   if (desc->ddpfPixelFormat.dwRGBBitCount == 32) {
+#if defined(OPENSWE1R_GLES)
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, desc->dwWidth, desc->dwHeight, 0, GL_RGBA, GL_UNSIGNED_BYTE, Memory(desc->lpSurface));
+#else
     glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, desc->dwWidth, desc->dwHeight, 0, GL_RGBA, GL_UNSIGNED_BYTE, Memory(desc->lpSurface));
+#endif
   } else {
+    GLsizei w = (GLsizei)desc->dwWidth;
+    GLsizei h = (GLsizei)desc->dwHeight;
+    size_t count = (size_t)w * (size_t)h;
+#if defined(OPENSWE1R_GLES)
+    // GLES has no GL_UNSIGNED_SHORT_*_REV; bit-shuffle to RGBA + non-REV.
+    const uint16_t* src = (const uint16_t*)Memory(desc->lpSurface);
+    uint16_t* scratch = (uint16_t*)malloc(count * 2u);
+    if (scratch) {
+      if (desc->ddpfPixelFormat.dwRGBAlphaBitMask == 0x8000) {
+        // in:  [15]=A [14:10]=B [9:5]=G [4:0]=R    out: [15:11]=R [10:6]=G [5:1]=B [0]=A
+        for (size_t i = 0; i < count; i++) {
+          uint16_t v = src[i];
+          scratch[i] = (uint16_t)(((v & 0x001F) << 11) | ((v & 0x03E0) << 1) |
+                                  ((v & 0x7C00) >> 9)  | ((v & 0x8000) >> 15));
+        }
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, w, h, 0, GL_RGBA, GL_UNSIGNED_SHORT_5_5_5_1, scratch);
+      } else {
+        // in:  [15:12]=A [11:8]=B [7:4]=G [3:0]=R   out: [15:12]=R [11:8]=G [7:4]=B [3:0]=A
+        for (size_t i = 0; i < count; i++) {
+          uint16_t v = src[i];
+          scratch[i] = (uint16_t)(((v & 0x000F) << 12) | ((v & 0x00F0) << 4) |
+                                  ((v & 0x0F00) >> 4)  | ((v & 0xF000) >> 12));
+        }
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, w, h, 0, GL_RGBA, GL_UNSIGNED_SHORT_4_4_4_4, scratch);
+      }
+      free(scratch);
+    }
+#else
     if (desc->ddpfPixelFormat.dwRGBAlphaBitMask == 0x8000) {
       glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, desc->dwWidth, desc->dwHeight, 0, GL_BGRA, GL_UNSIGNED_SHORT_1_5_5_5_REV, Memory(desc->lpSurface));
     } else {
       glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, desc->dwWidth, desc->dwHeight, 0, GL_BGRA, GL_UNSIGNED_SHORT_4_4_4_4_REV, Memory(desc->lpSurface));
     }
+#endif
   }
   glBindTexture(GL_TEXTURE_2D, previousTexture);
 
@@ -4032,6 +4086,7 @@ int main(int argc, char* argv[]) {
   if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_TIMER | SDL_INIT_EVENTS) < 0) {
     printf("Failed to initialize SDL2!\n");
   }
+  atexit(openswe1r_RestoreLinuxConsole);
   printf("-- Creating window\n");
   {
     bool fullscreen = false;
@@ -4043,12 +4098,20 @@ int main(int argc, char* argv[]) {
       style |= SDL_WINDOW_FULLSCREEN;
     }
 
-    SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE);
-    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
-    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 3);
     SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
     SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 24);
     SDL_GL_SetAttribute(SDL_GL_STENCIL_SIZE, 8);
+#if defined(OPENSWE1R_GLES)
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_ES);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 0);
+#else
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 3);
+#endif
+
+    openswe1r_InitLinuxDisplayEnv();
 
     char windowTitle[200];
     snprintf(windowTitle, 200, "OpenSWE1R (Version: %s)", APP_VERSION_STRING);
@@ -4058,6 +4121,7 @@ int main(int argc, char* argv[]) {
     SDL_GLContext glcontext = SDL_GL_CreateContext(sdlWindow);
     assert(glcontext != NULL);
 
+#if !defined(OPENSWE1R_GLES)
     glewExperimental = GL_TRUE;
     GLenum err = glewInit();
     if (err != GLEW_OK) {
@@ -4072,6 +4136,14 @@ int main(int argc, char* argv[]) {
       glGenVertexArrays(1, &vao);
     }
     glBindVertexArray(vao);
+#else
+    // GLES3 core provides glGenVertexArrays; no manual loader needed. A VAO is
+    // also core in ES3, but the engine only relied on the default VAO anyway.
+    GLint major = 0, minor = 0;
+    SDL_GL_GetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, &major);
+    SDL_GL_GetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, &minor);
+    fprintf(stderr, "OpenSWE1R: GLES %d.%d context\n", major, minor);
+#endif
 
 
     glDisable(GL_CULL_FACE);

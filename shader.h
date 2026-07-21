@@ -7,7 +7,7 @@
 
 #include <stdbool.h>
 
-#include <GL/glew.h>
+#include "gl_renderer.h"
 
 void PrintShaderLog(GLuint shader);
 void PrintShaderProgramLog(GLuint program);

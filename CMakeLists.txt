@@ -1,7 +1,8 @@
-cmake_minimum_required(VERSION 3.1)
+cmake_minimum_required(VERSION 3.5)
 project(OpenSWE1R)
 
 option(USE_VM "Use hardware virtualization backend for Unicorn-Engine" OFF)
+option(OPENSWE1R_GLES "Build with OpenGL ES 3.0 + EGL backend (handhelds, KMS/DRM)" OFF)
 
 
 set(CMAKE_C_STANDARD 11)
@@ -10,8 +11,14 @@ set(CMAKE_MODULE_PATH ${CMAKE_MODULE_PATH} "${CMAKE_SOURCE_DIR}/cmake/")
 
 find_package(ENet)
 find_package(Unicorn REQUIRED)
-find_package(OpenGL REQUIRED)
-find_package(GLEW REQUIRED)
+if(OPENSWE1R_GLES)
+  find_package(PkgConfig REQUIRED)
+  pkg_check_modules(GLESv2 REQUIRED glesv2)
+  pkg_check_modules(EGL REQUIRED egl)
+else()
+  find_package(OpenGL REQUIRED)
+  find_package(GLEW REQUIRED)
+endif()
 find_package(SDL2 REQUIRED)
 find_package(OpenAL REQUIRED)
 
@@ -23,10 +30,19 @@ endif()
 
 include_directories(SYSTEM
   ${LIBUNICORN_INCLUDE_DIR}
-  ${OPENGL_INCLUDE_DIR}
   ${SDL2_INCLUDE_DIR}
   ${OPENAL_INCLUDE_DIR}
 )
+if(OPENSWE1R_GLES)
+  include_directories(SYSTEM
+    ${GLESv2_INCLUDE_DIRS}
+    ${EGL_INCLUDE_DIRS}
+  )
+else()
+  include_directories(SYSTEM
+    ${OPENGL_INCLUDE_DIR}
+  )
+endif()
 
 add_executable(openswe1r
   main.c
@@ -34,12 +50,17 @@ add_executable(openswe1r
   export.c
   shader.c
   alloc.c
+  linux_display.c
 
   dll/kernel32.c
 
   com/a3d.c
   com/dplay.c
 )
+
+if(OPENSWE1R_GLES)
+  target_compile_definitions(openswe1r PUBLIC -DOPENSWE1R_GLES)
+endif()
 
 # Determine version information
 if(CMAKE_SIZEOF_VOID_P LESS 8)
@@ -94,12 +115,29 @@ if(ENET_FOUND)
   )
 endif()
 
-target_link_libraries(openswe1r
-  ${OPENGL_LIBRARIES}
-  GLEW::GLEW
-  ${SDL2_LIBRARY}
-  ${OPENAL_LIBRARY}
-)
+if(OPENSWE1R_GLES)
+  target_link_libraries(openswe1r
+    ${GLESv2_LIBRARIES}
+    ${EGL_LIBRARIES}
+    ${SDL2_LIBRARY}
+    ${OPENAL_LIBRARY}
+    m
+  )
+else()
+  target_link_libraries(openswe1r
+    ${OPENGL_LIBRARIES}
+    GLEW::GLEW
+    ${SDL2_LIBRARY}
+    ${OPENAL_LIBRARY}
+  )
+endif()
+
+# aarch64 handheld portability: static-libgcc to keep glibc symbol deps low,
+# rpath=Origin so the launcher can LD_LIBRARY_PATH=libs.aarch64 for OpenAL.
+if(UNIX AND NOT APPLE AND OPENSWE1R_GLES)
+  target_link_options(openswe1r PRIVATE -static-libgcc -no-pie
+    -Wl,-rpath,'$ORIGIN/libs.aarch64' -Wl,--allow-shlib-undefined)
+endif()
 
 if(MSVC)
   # Silence MSVC CRT security warnings
