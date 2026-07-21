@@ -51,6 +51,7 @@ add_executable(openswe1r
   shader.c
   alloc.c
   linux_display.c
+  fs_util.c
 
   dll/kernel32.c
 

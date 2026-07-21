@@ -29,8 +29,6 @@ static SDL_Window* sdlWindow;
 #include "linux_display.h"
 
 #include <ctype.h>
-#include <dirent.h>
-#include <strings.h>
 
 #include "com/d3d.h"
 #include "com/ddraw.h"
@@ -911,56 +909,7 @@ HACKY_IMPORT_BEGIN(wsprintfA)
   printf("Out: '%s'\n", out);
 HACKY_IMPORT_END()
 
-// Open a file case-insensitively: try the exact path first, then scan the
-// parent directory with strcasecmp (handles ext4 / FAT / exFAT uniformly).
-static FILE* openswe1r_fopen_ci(const char* path, const char* mode) {
-  FILE* f = fopen(path, mode);
-  if (f) return f;
-
-  // Find last '/' to split dirname and basename without modifying path.
-  const char* slash = strrchr(path, '/');
-  const char* base;
-  size_t dirlen;
-  if (slash) {
-    dirlen = (size_t)(slash - path);
-    base = slash + 1;
-  } else {
-    dirlen = 0;
-    base = path;
-  }
-
-  // Build dirname (null-terminated); "." when no directory component.
-  char* dir = (char*)malloc((dirlen ? dirlen : 1) + 1);
-  if (!dir) return NULL;
-  if (dirlen) {
-    memcpy(dir, path, dirlen);
-    dir[dirlen] = '\0';
-  } else {
-    dir[0] = '.'; dir[1] = '\0';
-  }
-
-  DIR* d = opendir(dir[0] ? dir : ".");
-  if (!d) { free(dir); return NULL; }
-
-  struct dirent* ent;
-  while ((ent = readdir(d)) != NULL) {
-    if (strcasecmp(ent->d_name, base) == 0) {
-      size_t blen = strlen(ent->d_name);
-      char* full = (char*)malloc(dirlen + 1 + blen + 1);
-      if (full) {
-        memcpy(full, dir, dirlen);
-        full[dirlen] = '/';
-        memcpy(full + dirlen + 1, ent->d_name, blen + 1);
-        f = fopen(full, mode);
-        free(full);
-      }
-      break;
-    }
-  }
-  closedir(d);
-  free(dir);
-  return f;
-}
+#include "fs_util.h"
 
 static FILE* file_handles[16] = {0};
 
