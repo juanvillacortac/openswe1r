@@ -76,7 +76,9 @@ typedef struct {
 ThreadContext* threads = NULL; //FIXME: Store pointers to threads instead? (Probably doesn't matter for re-volt)
 
 static void TransferContext(ThreadContext* ctx, bool write) {
-  uc_err(*transfer)(uc_engine*, int, void*) = write ? uc_reg_write : uc_reg_read;
+  // Cast uc_reg_read: its value param is non-const, while uc_reg_write takes const.
+  // C's ternary can't reconcile the const difference, so we cast to the write signature.
+  uc_err(*transfer)(uc_engine*, int, const void*) = write ? uc_reg_write : (uc_err(*)(uc_engine*, int, const void*))uc_reg_read;
   transfer(uc, UC_X86_REG_EIP, &ctx->eip);
   transfer(uc, UC_X86_REG_ESP, &ctx->esp);
   transfer(uc, UC_X86_REG_EBP, &ctx->ebp);
