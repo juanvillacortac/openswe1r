@@ -14,7 +14,7 @@ extern uint32_t callId;
 extern Address clearEax;
 
 static inline int hacky_printf(const char* fmt, ...) {
-#if 1
+#if !defined(NDEBUG)
   va_list args;
   va_start(args, fmt);
   int ret = vprintf(fmt, args);
